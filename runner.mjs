@@ -57,7 +57,8 @@ export function lifetimeProblem(sandbox, { now = Date.now(), latestExpiryMs } = 
   const t = sandbox?.effectiveFeatures?.timeouts;
   if (!t) return 'effective timeouts missing';
   if (t.onTimeout !== 'delete') return 'timeout action is not delete';
-  if (t.autoResume !== false) return 'auto-resume is not disabled';
+  // The SDK models the effective flag as optional; omission is not evidence that auto-resume is enabled.
+  if (t.autoResume !== undefined && t.autoResume !== false) return 'auto-resume is not disabled';
   if (sandbox.effectiveFeatures?.lifecycle?.autoResume === true) return 'auto-resume is enabled';
   if (durationSeconds(t.initialTimeout) !== SANDBOX_TTL_MS / 1000) return 'initial timeout differs from the requested lifetime';
   const expires = t.expiresAt instanceof Date ? t.expiresAt.getTime() : Date.parse(t.expiresAt ?? '');
