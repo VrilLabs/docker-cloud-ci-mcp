@@ -142,13 +142,15 @@ A task may still be a plain string (the script), exactly as before.
 
 Config is validated at startup and the bridge refuses to start with a message listing every problem. In `MOCK_DOCKER=1` mode nothing is posted to forges.
 
+`projects.e2p.example.json` is an offline allowlist template for the E2P custom-executor tasks. It is not the active `projects.json` or a live deployment change. It declares the shared `verify`, `desktop-frontend` and `web-build` entrypoints, a read-only GitLab clone credential, a separate bridge-side GitLab status credential, and no forwarded environment variables.
+
 ## Budget guard
 
 Real builds are admitted only through a fail-closed reservation guard. Without `BUDGET_JSON`, or with anything below unresolved, `start_build` refuses real builds; `MOCK_DOCKER=1` never touches the guard.
 
 **What it is.** A conservative estimate of what this bridge could have launched, kept in a ledger on the data volume. It is not a Docker account-wide cap and not an invoice: other Docker usage, taxes, price changes and platform failures are outside it. Every figure is labelled estimated/reserved, never billed.
 
-**How a build is charged.** Before Docker is called, the bridge reserves `ceil(rate × (launch timeout 120 s + maxSetupSeconds + lifetime 3600 s) / 3600)` micro-USD in every UTC month that window can touch, against the global and the project allowance (an exact fit is allowed). The sandbox is created with a server-side lifetime of one hour that deletes it on expiry (`onTimeout: delete`, auto-resume off) and with SDK retries disabled, so a create is sent once. Before any repository code runs, the bridge re-reads the sandbox and stops (deleting it) if its effective lifetime, expiry action or size differs. Reservations are never refunded, including for failed or aborted builds. Only one reserved build is open at a time.
+**How a build is charged.** Before Docker is called, the bridge reserves `ceil(rate × (launch timeout 120 s + maxSetupSeconds + lifetime 3600 s) / 3600)` micro-USD in every UTC month that window can touch, against the global and the project allowance (an exact fit is allowed). The sandbox is created with a server-side lifetime of one hour that deletes it on expiry (`onTimeout: delete`, auto-resume off) and with SDK retries disabled, so a create is sent once. Before any repository code runs, the bridge re-reads the sandbox and stops (deleting it) if its effective lifetime, expiry action or size differs. The SDK models the effective `autoResume` field as optional: since the launch request explicitly sets it to `false`, the bridge accepts an omitted value or `false` and rejects `true`. Missing other required lifetime or resource evidence still stops the job. Reservations are never refunded, including for failed or aborted builds. Only one reserved build is open at a time.
 
 **Holds.** A build that ends with an uncertain create, a failed sandbox or secret deletion, a failed lifetime check, or a bridge restart mid-build becomes a hold. Any unresolved hold blocks all real builds until an operator reconciles it.
 

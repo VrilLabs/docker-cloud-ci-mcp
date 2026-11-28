@@ -199,9 +199,27 @@ const goodSandbox = (now = Date.now()) => ({
   effectiveFeatures: { lifecycle: { autoResume: false }, timeouts: { initialTimeout: '3600s', expiresAt: new Date(now + 3600_000), onTimeout: 'delete', autoResume: false } },
 });
 
+test('lifetimeProblem accepts the SDK nullable lifecycle auto-resume flag', () => {
+  const now = Date.parse('2026-11-26T12:00:00Z');
+  const sandbox = goodSandbox(now);
+  sandbox.effectiveFeatures.lifecycle.autoResume = null;
+  assert.equal(lifetimeProblem(sandbox, { now }), null);
+});
+
+test('lifetimeProblem refuses a null timeout auto-resume flag', () => {
+  const now = Date.parse('2026-11-26T12:00:00Z');
+  const sandbox = goodSandbox(now);
+  sandbox.effectiveFeatures.timeouts.autoResume = null;
+  assert.equal(lifetimeProblem(sandbox, { now }), 'auto-resume is not disabled');
+});
+
 test('lifetimeProblem accepts only the requested lifetime, action and size', () => {
   const now = Date.parse('2026-11-26T12:00:00Z');
   assert.equal(lifetimeProblem(goodSandbox(now), { now }), null);
+  const omittedAutoResume = goodSandbox(now);
+  delete omittedAutoResume.effectiveFeatures.timeouts.autoResume;
+  delete omittedAutoResume.effectiveFeatures.lifecycle.autoResume;
+  assert.equal(lifetimeProblem(omittedAutoResume, { now }), null, 'the SDK may omit the optional effective auto-resume flag');
   assert.equal(lifetimeProblem({ ...goodSandbox(now), effectiveFeatures: { ...goodSandbox(now).effectiveFeatures, timeouts: { ...goodSandbox(now).effectiveFeatures.timeouts, expiresAt: new Date(now + 3600_000).toISOString() } } }, { now }), null);
   const bad = [
     s => { delete s.effectiveFeatures.timeouts; },
@@ -246,6 +264,25 @@ test('a sandbox whose effective lifetime differs is deleted before repository co
   assert.deepEqual(launches[0].options, { timeoutMs: 120_000, maxRetries: 0 });
   assert.deepEqual(launchRequest(['secrets/a']).storage, { secrets: ['secrets/a'] });
   assert.equal(Object.isFrozen(LAUNCH_OPTIONS), true);
+});
+
+test('real run accepts omitted effective auto-resume flags before running code', async () => {
+  const docker = fakeDocker();
+  const launch = docker.client.kits.launch;
+  docker.client.kits.launch = async (...args) => {
+    const sandbox = await launch(...args);
+    delete sandbox.effectiveFeatures.timeouts.autoResume;
+    delete sandbox.effectiveFeatures.lifecycle.autoResume;
+    return sandbox;
+  };
+  const { runner } = await setup({ docker });
+  const { spec, plan } = prep('plain', []);
+  const job = jobFor();
+  await runner.execute(job, spec, plan);
+
+  assert.equal(job.status, 'passed');
+  assert.equal(docker.log.runs.length, 1);
+  assert.equal(docker.log.sandboxDeleted, 1);
 });
 
 test('startup purge deletes only old bridge-* stored secrets, never another instance\'s in-flight ones', async () => {
