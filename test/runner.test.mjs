@@ -199,6 +199,20 @@ const goodSandbox = (now = Date.now()) => ({
   effectiveFeatures: { lifecycle: { autoResume: false }, timeouts: { initialTimeout: '3600s', expiresAt: new Date(now + 3600_000), onTimeout: 'delete', autoResume: false } },
 });
 
+test('lifetimeProblem accepts the SDK nullable lifecycle auto-resume flag', () => {
+  const now = Date.parse('2026-11-26T12:00:00Z');
+  const sandbox = goodSandbox(now);
+  sandbox.effectiveFeatures.lifecycle.autoResume = null;
+  assert.equal(lifetimeProblem(sandbox, { now }), null);
+});
+
+test('lifetimeProblem refuses a null timeout auto-resume flag', () => {
+  const now = Date.parse('2026-11-26T12:00:00Z');
+  const sandbox = goodSandbox(now);
+  sandbox.effectiveFeatures.timeouts.autoResume = null;
+  assert.equal(lifetimeProblem(sandbox, { now }), 'auto-resume is not disabled');
+});
+
 test('lifetimeProblem accepts only the requested lifetime, action and size', () => {
   const now = Date.parse('2026-11-26T12:00:00Z');
   assert.equal(lifetimeProblem(goodSandbox(now), { now }), null);
