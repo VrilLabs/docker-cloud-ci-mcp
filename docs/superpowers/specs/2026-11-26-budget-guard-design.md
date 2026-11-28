@@ -31,8 +31,11 @@ https://docs.docker.com/ai/sandboxes/cloud/usage/#configure-expiration
 
 Installed SDK @docker/sandboxes 0.53.0 exposes create options
 `lifecycle: { timeoutMs, onTimeout, autoResume }`. Kit launch forwards those
-options to create. Resource `effectiveFeatures.timeouts` includes
-`initialTimeout`, `expiresAt`, `onTimeout`, and `autoResume`.
+options to create. The SDK models the effective `autoResume` response field as
+optional. Since the bridge explicitly requests `autoResume: false`, accept an
+effective value of `false` or an omitted value, but reject `true`. Keep the
+effective `initialTimeout`, `expiresAt`, and `onTimeout` checks, plus the
+resource-size check, fail closed.
 Local request timeouts do not delete the sandbox or kill its process.
 
 Use the existing small Shell kit, an explicit one-hour server lifetime,
@@ -46,9 +49,12 @@ If setup or any auxiliary compute lacks a finite verified bound, deny launches.
 Do not claim the backend lifetime guarantee was tested using only mocks.
 
 Refresh the accepted sandbox and validate effective lifetime/action/resources
-before executing repository code. Missing or contradictory fields trigger
-cleanup and a durable hold, never continued execution. A failed create response
-may still represent an allocated sandbox: treat it as uncertain.
+before executing repository code. The optional effective `autoResume` field may
+be omitted or `false` because the request explicitly sets it to `false`; an
+explicit `true` is contradictory. Missing or contradictory evidence for the
+other required timeout and resource checks triggers cleanup and a durable hold,
+never continued execution. A failed create response may still represent an
+allocated sandbox: treat it as uncertain.
 
 ## Configuration and admission
 
