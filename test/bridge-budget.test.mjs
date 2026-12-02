@@ -172,3 +172,29 @@ test('the installed SDK serializes the fixed lifecycle and a launch is attempted
   assert.deepEqual(requests[0].body.resources, { cpus: 2, memoryMib: '4096' });
   assert.deepEqual(requests[0].body.features.timeouts, { timeout: '3600s', onTimeout: 'delete', autoResume: false });
 });
+
+test('healthz reports the running commit only when it is a well-formed SHA', async t => {
+  const check = async (env, expected) => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'bridge-mcp-health-'));
+    t.after(() => rm(dataDir, { recursive: true, force: true }));
+    const bridge = await createBridge({
+      key, config: projects, env: { BRIDGE_API_KEY: key, ...env }, dataDir, mock: true, client: null,
+      budgetConfig, limits: { maxFiles: 5, maxFileBytes: 1024, maxTotalBytes: 4096 }, inlineMaxBytes: 1024,
+      log: { error() {}, warn() {} },
+    });
+    const http = bridge.app.listen(0, '127.0.0.1');
+    await new Promise(resolve => http.once('listening', resolve));
+    try {
+      const body = await (await fetch(`http://127.0.0.1:${http.address().port}/healthz`)).json();
+      assert.deepEqual(body, { ok: true, mock: true, commit: expected });
+    } finally {
+      http.closeAllConnections();
+      await new Promise(resolve => http.close(resolve));
+      await bridge.shutdown().catch(() => {});
+    }
+  };
+  await check({ RAILWAY_GIT_COMMIT_SHA: 'FE27D42FB85ABCD5DA5792DC97DC3F270864DCF8' }, 'fe27d42fb85abcd5da5792dc97dc3f270864dcf8');
+  await check({ BRIDGE_COMMIT: 'f5b84ef6', RAILWAY_GIT_COMMIT_SHA: 'fe27d42f' }, 'f5b84ef6');
+  await check({ BRIDGE_COMMIT: 'not a sha <script>' }, null);
+  await check({}, null);
+});

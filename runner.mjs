@@ -51,6 +51,17 @@ const durationSeconds = d => {
   return m ? Number(m[1]) + Number(`0.${m[2] ?? '0'}`) : NaN;
 };
 
+// A bounded, secret-free rendering of an effective flag for lifetime-check errors: Docker metadata, never user data,
+// but still capped so an unexpected shape cannot bloat job records or hold reasons.
+export function describeObserved(v) {
+  if (v === undefined) return 'omitted';
+  if (v === null || typeof v === 'boolean' || typeof v === 'number') return String(v);
+  if (typeof v === 'string') return `string ${JSON.stringify(v.slice(0, 32))}${v.length > 32 ? '...' : ''}`;
+  if (Array.isArray(v)) return `array(${v.length})`;
+  if (typeof v === 'object') return `object{${Object.keys(v).slice(0, 5).map(k => k.slice(0, 24)).join(',')}}`;
+  return typeof v;
+}
+
 // Returns a short reason when the accepted sandbox's effective lifetime, timeout action or size is missing or differs
 // from what was requested; null when it matches.
 export function lifetimeProblem(sandbox, { now = Date.now(), latestExpiryMs } = {}) {
@@ -58,8 +69,8 @@ export function lifetimeProblem(sandbox, { now = Date.now(), latestExpiryMs } = 
   if (!t) return 'effective timeouts missing';
   if (t.onTimeout !== 'delete') return 'timeout action is not delete';
   // The SDK models the effective flag as optional; omission is not evidence that auto-resume is enabled.
-  if (t.autoResume !== undefined && t.autoResume !== false) return 'auto-resume is not disabled';
-  if (sandbox.effectiveFeatures?.lifecycle?.autoResume === true) return 'auto-resume is enabled';
+  if (t.autoResume !== undefined && t.autoResume !== false) return `auto-resume is not disabled; observed timeouts.autoResume: ${describeObserved(t.autoResume)}`;
+  if (sandbox.effectiveFeatures?.lifecycle?.autoResume === true) return 'auto-resume is enabled; observed lifecycle.autoResume: true';
   if (durationSeconds(t.initialTimeout) !== SANDBOX_TTL_MS / 1000) return 'initial timeout differs from the requested lifetime';
   const expires = t.expiresAt instanceof Date ? t.expiresAt.getTime() : Date.parse(t.expiresAt ?? '');
   if (!Number.isFinite(expires)) return 'expiry missing';

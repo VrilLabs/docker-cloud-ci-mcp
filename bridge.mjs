@@ -116,7 +116,11 @@ export async function createBridge({ key, config, env = process.env, dataDir: di
 
   const app = express();
   app.disable('x-powered-by');
-  app.get('/healthz', (_req, res) => res.json({ ok: true, mock }));
+  // commit identifies the running build (Railway sets RAILWAY_GIT_COMMIT_SHA for GitHub-sourced deploys; archive
+  // uploads can set BRIDGE_COMMIT) so a stale deployment is visible without console access.
+  const rawCommit = String(env.BRIDGE_COMMIT || env.RAILWAY_GIT_COMMIT_SHA || '');
+  const commit = /^[0-9a-f]{7,40}$/i.test(rawCommit) ? rawCommit.toLowerCase() : null;
+  app.get('/healthz', (_req, res) => res.json({ ok: true, mock, commit }));
   app.get('/artifacts/:id/:index', requireAuth, async (req, res) => {
     const j = jobs.get(req.params.id);
     const entry = j?.artifacts?.find(a => String(a.index) === req.params.index);

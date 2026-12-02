@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { LAUNCH_OPTIONS, createRunner, launchRequest, lifetimeProblem, purgeOrphanSecrets } from '../runner.mjs';
+import { LAUNCH_OPTIONS, createRunner, describeObserved, launchRequest, lifetimeProblem, purgeOrphanSecrets } from '../runner.mjs';
 import { prepareRun, reservedNames } from '../config.mjs';
 import { resolveJob } from '../policy.mjs';
 
@@ -210,7 +210,34 @@ test('lifetimeProblem refuses a null timeout auto-resume flag', () => {
   const now = Date.parse('2026-11-26T12:00:00Z');
   const sandbox = goodSandbox(now);
   sandbox.effectiveFeatures.timeouts.autoResume = null;
-  assert.equal(lifetimeProblem(sandbox, { now }), 'auto-resume is not disabled');
+  assert.equal(lifetimeProblem(sandbox, { now }), 'auto-resume is not disabled; observed timeouts.autoResume: null');
+});
+
+test('lifetimeProblem refuses every non-false timeout auto-resume shape and names the observed value', () => {
+  const now = Date.parse('2026-11-26T12:00:00Z');
+  const cases = [
+    [true, 'true'],
+    ['false', 'string "false"'],
+    ['x'.repeat(40), `string "${'x'.repeat(32)}"...`],
+    [0, '0'],
+    [{ enabled: false }, 'object{enabled}'],
+    [[false], 'array(1)'],
+  ];
+  for (const [value, shown] of cases) {
+    const sandbox = goodSandbox(now);
+    sandbox.effectiveFeatures.timeouts.autoResume = value;
+    assert.equal(lifetimeProblem(sandbox, { now }), `auto-resume is not disabled; observed timeouts.autoResume: ${shown}`);
+  }
+  const enabled = goodSandbox(now);
+  enabled.effectiveFeatures.lifecycle.autoResume = true;
+  assert.equal(lifetimeProblem(enabled, { now }), 'auto-resume is enabled; observed lifecycle.autoResume: true');
+});
+
+test('describeObserved is bounded and never echoes nested values', () => {
+  assert.equal(describeObserved(undefined), 'omitted');
+  assert.equal(describeObserved({ token: 'secret-value', a: 1, b: 2, c: 3, d: 4, e: 5 }), 'object{token,a,b,c,d}');
+  assert.ok(describeObserved('y'.repeat(10_000)).length < 50);
+  assert.equal(describeObserved(() => {}), 'function');
 });
 
 test('lifetimeProblem accepts only the requested lifetime, action and size', () => {
