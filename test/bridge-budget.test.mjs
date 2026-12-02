@@ -198,3 +198,26 @@ test('healthz reports the running commit only when it is a well-formed SHA', asy
   await check({ BRIDGE_COMMIT: 'not a sha <script>' }, null);
   await check({}, null);
 });
+
+test('a malformed auto-resume value never reaches job.error or the persisted budget hold', async t => {
+  const secret = 'ghp_SECRETtoken1234567890abcdef';
+  const client = fakeClient({ run: async () => { throw new Error('repository code must not run'); } });
+  const sandbox = await client.kits.launch();
+  sandbox.effectiveFeatures.lifecycle.autoResume = secret;
+  sandbox.effectiveFeatures.timeouts.autoResume = { [secret]: secret };
+  const { dataDir, mcp } = await connectBridge(t, { client });
+  const started = jsonResult(await mcp.callTool({ name: 'start_build', arguments: { project: 'app', task: 'test', commit, request_id: randomUUID() } }));
+  const finished = await waitForFinished(mcp, started.id);
+  assert.equal(finished.status, 'error');
+  assert.match(finished.error, /auto-resume setting is malformed \(lifecycle=string timeouts=object\)/);
+  const ledger = await ledgerStore(dataDir).read();
+  const holds = ledger.holds.filter(h => !h.resolvedAt);
+  assert.equal(holds.length, 1);
+  assert.match(holds[0].reason, /lifecycle=string timeouts=object/);
+  assert.equal((JSON.stringify(ledger) + JSON.stringify(finished)).includes('SECRET'), false);
+  const files = await readdir(dataDir, { recursive: true });
+  for (const f of files) {
+    const stat = await nodeFs.stat(join(dataDir, f));
+    if (stat.isFile()) assert.equal((await nodeFs.readFile(join(dataDir, f), 'utf8')).includes('SECRET'), false, `${f} must not contain the value`);
+  }
+});
