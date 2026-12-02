@@ -213,19 +213,21 @@ test('auto-resume in force is lifecycle ?? timeouts and must be strictly false',
   // Accepted: the effective value in force is boolean false.
   assert.equal(check(false, false), null);
   assert.equal(check(false, undefined), null, 'current responses report the flag under lifecycle only');
-  assert.equal(check(false, null), null);
   assert.equal(check(undefined, false), null, 'older responses report it under timeouts');
   assert.equal(check(null, false), null);
   assert.equal(check('delete-object', false), null);
   // Unknown: Docker says an absent value is unknown, not disabled.
   assert.equal(check(undefined, undefined), 'auto-resume setting is unknown (lifecycle=absent timeouts=absent)');
-  assert.equal(check(null, null), 'auto-resume setting is unknown (lifecycle=null timeouts=null)');
+  assert.equal(check(null, undefined), 'auto-resume setting is unknown (lifecycle=null timeouts=absent)');
   assert.equal(check('delete-object', undefined), 'auto-resume setting is unknown (lifecycle=absent timeouts=absent)');
   // Enabled in either field is refused even when the other says false.
   assert.equal(check(true, false), 'auto-resume is enabled (lifecycle=true timeouts=false)');
   assert.equal(check(false, true), 'auto-resume is enabled (lifecycle=false timeouts=true)');
   assert.equal(check(undefined, true), 'auto-resume is enabled (lifecycle=absent timeouts=true)');
   // Malformed values are refused with fixed shape labels only.
+  assert.equal(check(false, null), 'auto-resume setting is malformed (lifecycle=false timeouts=null)', 'timeouts.autoResume is not nullable');
+  assert.equal(check(null, null), 'auto-resume setting is malformed (lifecycle=null timeouts=null)');
+  assert.equal(check(undefined, null), 'auto-resume setting is malformed (lifecycle=absent timeouts=null)');
   assert.equal(check('false', false), 'auto-resume setting is malformed (lifecycle=string timeouts=false)');
   assert.equal(check(false, 0), 'auto-resume setting is malformed (lifecycle=false timeouts=number)');
   assert.equal(check(false, { enabled: false }), 'auto-resume setting is malformed (lifecycle=false timeouts=object)');

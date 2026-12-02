@@ -71,8 +71,10 @@ export function autoResumeProblem(features) {
   const lifecycleValue = lifecycleOk ? lc?.autoResume : undefined;
   const timeoutsValue = features?.timeouts?.autoResume;
   const shapes = `lifecycle=${lifecycleOk ? shapeLabel(lifecycleValue) : `malformed-${shapeLabel(lc)}`} timeouts=${shapeLabel(timeoutsValue)}`;
-  const isFlag = v => v === undefined || v === null || typeof v === 'boolean';
-  if (!lifecycleOk || !isFlag(lifecycleValue) || !isFlag(timeoutsValue)) return `auto-resume setting is malformed (${shapes})`;
+  // SDK 0.53.0 types: EffectiveCoreLifecycle.autoResume?: boolean | null; EffectiveTimeouts.autoResume?: boolean (not nullable).
+  const lifecycleFlag = lifecycleValue === undefined || lifecycleValue === null || typeof lifecycleValue === 'boolean';
+  const timeoutsFlag = timeoutsValue === undefined || typeof timeoutsValue === 'boolean';
+  if (!lifecycleOk || !lifecycleFlag || !timeoutsFlag) return `auto-resume setting is malformed (${shapes})`;
   if (lifecycleValue === true || timeoutsValue === true) return `auto-resume is enabled (${shapes})`;
   const active = lifecycleValue ?? timeoutsValue;
   if (active !== false) return `auto-resume setting is unknown (${shapes})`;

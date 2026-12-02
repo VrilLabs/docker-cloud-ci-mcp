@@ -34,8 +34,9 @@ Installed SDK @docker/sandboxes 0.53.0 exposes create options
 options to create. Docker's resume-on-demand cookbook reads the setting in
 force as `effectiveFeatures.lifecycle.autoResume ?? effectiveFeatures.timeouts.autoResume`
 and states that an absent value is unknown, not disabled. Require that value to
-be the boolean `false`; refuse unknown (absent/null in both), `true` in either
-field, and non-boolean values. Keep the effective `initialTimeout`, `expiresAt`,
+be the boolean `false`; refuse unknown (absent in both, or null lifecycle with
+no timeouts value), `true` in either field, and non-boolean values, including a
+null `timeouts.autoResume` (not nullable in the SDK schema). Keep the effective `initialTimeout`, `expiresAt`,
 and `onTimeout` checks, plus the resource-size check, fail closed.
 Local request timeouts do not delete the sandbox or kill its process.
 
