@@ -51,15 +51,44 @@ const durationSeconds = d => {
   return m ? Number(m[1]) + Number(`0.${m[2] ?? '0'}`) : NaN;
 };
 
+// Fixed shape labels for lifetime-check reasons. Never the value, a string prefix or object keys: the reason is
+// persisted in the job record and the budget hold, so it must not carry arbitrary text from a response.
+export function shapeLabel(v) {
+  if (v === undefined) return 'absent';
+  if (v === null) return 'null';
+  if (v === true) return 'true';
+  if (v === false) return 'false';
+  if (Array.isArray(v)) return 'array';
+  return ['string', 'number', 'object'].includes(typeof v) ? typeof v : 'other';
+}
+
+// Docker: "An absent value is unknown, not disabled." The effective setting is lifecycle.autoResume, falling back to
+// timeouts.autoResume for older responses (docs.docker.com/ai/sandboxes-api/cookbook/let-a-stopped-sandbox-resume-on-demand/).
+// Accept only a strict boolean false in force; an enabled flag in either field, or any malformed value, is refused.
+export function autoResumeProblem(features) {
+  const lc = features?.lifecycle;
+  const lifecycleOk = lc === undefined || (lc !== null && typeof lc === 'object' && !Array.isArray(lc));
+  const lifecycleValue = lifecycleOk ? lc?.autoResume : undefined;
+  const timeoutsValue = features?.timeouts?.autoResume;
+  const shapes = `lifecycle=${lifecycleOk ? shapeLabel(lifecycleValue) : `malformed-${shapeLabel(lc)}`} timeouts=${shapeLabel(timeoutsValue)}`;
+  // SDK 0.53.0 types: EffectiveCoreLifecycle.autoResume?: boolean | null; EffectiveTimeouts.autoResume?: boolean (not nullable).
+  const lifecycleFlag = lifecycleValue === undefined || lifecycleValue === null || typeof lifecycleValue === 'boolean';
+  const timeoutsFlag = timeoutsValue === undefined || typeof timeoutsValue === 'boolean';
+  if (!lifecycleOk || !lifecycleFlag || !timeoutsFlag) return `auto-resume setting is malformed (${shapes})`;
+  if (lifecycleValue === true || timeoutsValue === true) return `auto-resume is enabled (${shapes})`;
+  const active = lifecycleValue ?? timeoutsValue;
+  if (active !== false) return `auto-resume setting is unknown (${shapes})`;
+  return null;
+}
+
 // Returns a short reason when the accepted sandbox's effective lifetime, timeout action or size is missing or differs
 // from what was requested; null when it matches.
 export function lifetimeProblem(sandbox, { now = Date.now(), latestExpiryMs } = {}) {
   const t = sandbox?.effectiveFeatures?.timeouts;
   if (!t) return 'effective timeouts missing';
   if (t.onTimeout !== 'delete') return 'timeout action is not delete';
-  // The SDK models the effective flag as optional; omission is not evidence that auto-resume is enabled.
-  if (t.autoResume !== undefined && t.autoResume !== false) return 'auto-resume is not disabled';
-  if (sandbox.effectiveFeatures?.lifecycle?.autoResume === true) return 'auto-resume is enabled';
+  const resume = autoResumeProblem(sandbox.effectiveFeatures);
+  if (resume) return resume;
   if (durationSeconds(t.initialTimeout) !== SANDBOX_TTL_MS / 1000) return 'initial timeout differs from the requested lifetime';
   const expires = t.expiresAt instanceof Date ? t.expiresAt.getTime() : Date.parse(t.expiresAt ?? '');
   if (!Number.isFinite(expires)) return 'expiry missing';
@@ -158,7 +187,7 @@ export function createRunner({ client, env = process.env, fetch: fetchImpl = glo
       await cleanup(job, sandbox, secrets, redact);
       if (track.createAttempted && !job.sandbox) job.cleanup = 'UNKNOWN: create outcome uncertain; inspect Docker Console for a bridge sandbox';
       if (rid) {
-        try { await guard.settle(rid, { createAttempted: track.createAttempted, sandboxName: job.sandbox, cleanup: job.cleanup, secretsCleanup: job.secretsCleanup, lifetimeProblem: track.lifetimeProblem }); }
+        try { await guard.settle(rid, { createAttempted: track.createAttempted, sandboxName: job.sandbox, cleanup: job.cleanup, secretsCleanup: job.secretsCleanup, lifetimeProblem: track.lifetimeProblem && redact(track.lifetimeProblem) }); }
         catch (e) { job.budgetError = redact(e.message).slice(0, 300); }
       }
       // Terminal only after cleanup and settlement, so the one-active-job check covers them.

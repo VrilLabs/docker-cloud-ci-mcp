@@ -172,3 +172,52 @@ test('the installed SDK serializes the fixed lifecycle and a launch is attempted
   assert.deepEqual(requests[0].body.resources, { cpus: 2, memoryMib: '4096' });
   assert.deepEqual(requests[0].body.features.timeouts, { timeout: '3600s', onTimeout: 'delete', autoResume: false });
 });
+
+test('healthz reports the running commit only when it is a well-formed SHA', async t => {
+  const check = async (env, expected) => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'bridge-mcp-health-'));
+    t.after(() => rm(dataDir, { recursive: true, force: true }));
+    const bridge = await createBridge({
+      key, config: projects, env: { BRIDGE_API_KEY: key, ...env }, dataDir, mock: true, client: null,
+      budgetConfig, limits: { maxFiles: 5, maxFileBytes: 1024, maxTotalBytes: 4096 }, inlineMaxBytes: 1024,
+      log: { error() {}, warn() {} },
+    });
+    const http = bridge.app.listen(0, '127.0.0.1');
+    await new Promise(resolve => http.once('listening', resolve));
+    try {
+      const body = await (await fetch(`http://127.0.0.1:${http.address().port}/healthz`)).json();
+      assert.deepEqual(body, { ok: true, mock: true, commit: expected });
+    } finally {
+      http.closeAllConnections();
+      await new Promise(resolve => http.close(resolve));
+      await bridge.shutdown().catch(() => {});
+    }
+  };
+  await check({ RAILWAY_GIT_COMMIT_SHA: 'FE27D42FB85ABCD5DA5792DC97DC3F270864DCF8' }, 'fe27d42fb85abcd5da5792dc97dc3f270864dcf8');
+  await check({ BRIDGE_COMMIT: 'f5b84ef6', RAILWAY_GIT_COMMIT_SHA: 'fe27d42f' }, 'f5b84ef6');
+  await check({ BRIDGE_COMMIT: 'not a sha <script>' }, null);
+  await check({}, null);
+});
+
+test('a malformed auto-resume value never reaches job.error or the persisted budget hold', async t => {
+  const secret = 'ghp_SECRETtoken1234567890abcdef';
+  const client = fakeClient({ run: async () => { throw new Error('repository code must not run'); } });
+  const sandbox = await client.kits.launch();
+  sandbox.effectiveFeatures.lifecycle.autoResume = secret;
+  sandbox.effectiveFeatures.timeouts.autoResume = { [secret]: secret };
+  const { dataDir, mcp } = await connectBridge(t, { client });
+  const started = jsonResult(await mcp.callTool({ name: 'start_build', arguments: { project: 'app', task: 'test', commit, request_id: randomUUID() } }));
+  const finished = await waitForFinished(mcp, started.id);
+  assert.equal(finished.status, 'error');
+  assert.match(finished.error, /auto-resume setting is malformed \(lifecycle=string timeouts=object\)/);
+  const ledger = await ledgerStore(dataDir).read();
+  const holds = ledger.holds.filter(h => !h.resolvedAt);
+  assert.equal(holds.length, 1);
+  assert.match(holds[0].reason, /lifecycle=string timeouts=object/);
+  assert.equal((JSON.stringify(ledger) + JSON.stringify(finished)).includes('SECRET'), false);
+  const files = await readdir(dataDir, { recursive: true });
+  for (const f of files) {
+    const stat = await nodeFs.stat(join(dataDir, f));
+    if (stat.isFile()) assert.equal((await nodeFs.readFile(join(dataDir, f), 'utf8')).includes('SECRET'), false, `${f} must not contain the value`);
+  }
+});
