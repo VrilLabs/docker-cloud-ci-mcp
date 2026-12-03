@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { LAUNCH_OPTIONS, createRunner, launchRequest, lifetimeProblem, purgeOrphanSecrets } from '../runner.mjs';
+import { LAUNCH_OPTIONS, autoResumeProblem, createRunner, launchRequest, lifetimeProblem, purgeOrphanSecrets } from '../runner.mjs';
 import { prepareRun, reservedNames } from '../config.mjs';
 import { resolveJob } from '../policy.mjs';
 
@@ -199,9 +199,64 @@ const goodSandbox = (now = Date.now()) => ({
   effectiveFeatures: { lifecycle: { autoResume: false }, timeouts: { initialTimeout: '3600s', expiresAt: new Date(now + 3600_000), onTimeout: 'delete', autoResume: false } },
 });
 
+test('auto-resume in force is lifecycle ?? timeouts and must be strictly false', () => {
+  const now = Date.parse('2026-11-26T12:00:00Z');
+  const check = (lifecycle, timeouts) => {
+    const s = goodSandbox(now);
+    if (lifecycle === 'delete-object') delete s.effectiveFeatures.lifecycle;
+    else if (lifecycle === undefined) delete s.effectiveFeatures.lifecycle.autoResume;
+    else s.effectiveFeatures.lifecycle.autoResume = lifecycle;
+    if (timeouts === undefined) delete s.effectiveFeatures.timeouts.autoResume;
+    else s.effectiveFeatures.timeouts.autoResume = timeouts;
+    return lifetimeProblem(s, { now });
+  };
+  // Accepted: the effective value in force is boolean false.
+  assert.equal(check(false, false), null);
+  assert.equal(check(false, undefined), null, 'current responses report the flag under lifecycle only');
+  assert.equal(check(undefined, false), null, 'older responses report it under timeouts');
+  assert.equal(check(null, false), null);
+  assert.equal(check('delete-object', false), null);
+  // Unknown: Docker says an absent value is unknown, not disabled.
+  assert.equal(check(undefined, undefined), 'auto-resume setting is unknown (lifecycle=absent timeouts=absent)');
+  assert.equal(check(null, undefined), 'auto-resume setting is unknown (lifecycle=null timeouts=absent)');
+  assert.equal(check('delete-object', undefined), 'auto-resume setting is unknown (lifecycle=absent timeouts=absent)');
+  // Enabled in either field is refused even when the other says false.
+  assert.equal(check(true, false), 'auto-resume is enabled (lifecycle=true timeouts=false)');
+  assert.equal(check(false, true), 'auto-resume is enabled (lifecycle=false timeouts=true)');
+  assert.equal(check(undefined, true), 'auto-resume is enabled (lifecycle=absent timeouts=true)');
+  // Malformed values are refused with fixed shape labels only.
+  assert.equal(check(false, null), 'auto-resume setting is malformed (lifecycle=false timeouts=null)', 'timeouts.autoResume is not nullable');
+  assert.equal(check(null, null), 'auto-resume setting is malformed (lifecycle=null timeouts=null)');
+  assert.equal(check(undefined, null), 'auto-resume setting is malformed (lifecycle=absent timeouts=null)');
+  assert.equal(check('false', false), 'auto-resume setting is malformed (lifecycle=string timeouts=false)');
+  assert.equal(check(false, 0), 'auto-resume setting is malformed (lifecycle=false timeouts=number)');
+  assert.equal(check(false, { enabled: false }), 'auto-resume setting is malformed (lifecycle=false timeouts=object)');
+  assert.equal(check([false], false), 'auto-resume setting is malformed (lifecycle=array timeouts=false)');
+  assert.equal(autoResumeProblem({ lifecycle: 'off', timeouts: { autoResume: false } }), 'auto-resume setting is malformed (lifecycle=malformed-string timeouts=false)');
+  assert.equal(autoResumeProblem({ lifecycle: null, timeouts: { autoResume: false } }), 'auto-resume setting is malformed (lifecycle=malformed-null timeouts=false)');
+});
+
+test('auto-resume reasons never carry response text or object keys', () => {
+  const secret = 'ghp_SECRETtoken1234567890';
+  for (const features of [
+    { lifecycle: { autoResume: secret }, timeouts: { autoResume: false } },
+    { lifecycle: { autoResume: false }, timeouts: { autoResume: { [secret]: secret } } },
+    { lifecycle: secret, timeouts: { autoResume: false } },
+    { lifecycle: { autoResume: [secret] }, timeouts: { autoResume: secret } },
+  ]) {
+    const reason = autoResumeProblem(features);
+    assert.match(reason, /^auto-resume setting is malformed \(lifecycle=[a-z-]+ timeouts=[a-z]+\)$/);
+    assert.equal(reason.includes('SECRET'), false);
+  }
+});
+
 test('lifetimeProblem accepts only the requested lifetime, action and size', () => {
   const now = Date.parse('2026-11-26T12:00:00Z');
   assert.equal(lifetimeProblem(goodSandbox(now), { now }), null);
+  const omittedAutoResume = goodSandbox(now);
+  delete omittedAutoResume.effectiveFeatures.timeouts.autoResume;
+  delete omittedAutoResume.effectiveFeatures.lifecycle.autoResume;
+  assert.match(lifetimeProblem(omittedAutoResume, { now }), /unknown/, 'an absent effective auto-resume flag is unknown, not disabled');
   assert.equal(lifetimeProblem({ ...goodSandbox(now), effectiveFeatures: { ...goodSandbox(now).effectiveFeatures, timeouts: { ...goodSandbox(now).effectiveFeatures.timeouts, expiresAt: new Date(now + 3600_000).toISOString() } } }, { now }), null);
   const bad = [
     s => { delete s.effectiveFeatures.timeouts; },
@@ -246,6 +301,27 @@ test('a sandbox whose effective lifetime differs is deleted before repository co
   assert.deepEqual(launches[0].options, { timeoutMs: 120_000, maxRetries: 0 });
   assert.deepEqual(launchRequest(['secrets/a']).storage, { secrets: ['secrets/a'] });
   assert.equal(Object.isFrozen(LAUNCH_OPTIONS), true);
+});
+
+test('real run accepts the lifecycle-only effective flag and refuses an absent one before running code', async () => {
+  const run = async mutate => {
+    const docker = fakeDocker();
+    const launch = docker.client.kits.launch;
+    docker.client.kits.launch = async (...args) => { const sandbox = await launch(...args); mutate(sandbox.effectiveFeatures); return sandbox; };
+    const { runner } = await setup({ docker });
+    const { spec, plan } = prep('plain', []);
+    const job = jobFor();
+    await runner.execute(job, spec, plan);
+    return { job, docker };
+  };
+  const lifecycleOnly = await run(f => { delete f.timeouts.autoResume; });
+  assert.equal(lifecycleOnly.job.status, 'passed');
+  assert.equal(lifecycleOnly.docker.log.runs.length, 1);
+  const absent = await run(f => { delete f.timeouts.autoResume; delete f.lifecycle.autoResume; });
+  assert.equal(absent.job.status, 'error');
+  assert.match(absent.job.error, /lifetime check failed \(auto-resume setting is unknown \(lifecycle=absent timeouts=absent\)\); repository code was not run/);
+  assert.equal(absent.docker.log.runs.length, 0);
+  assert.equal(absent.docker.log.sandboxDeleted, 1);
 });
 
 test('startup purge deletes only old bridge-* stored secrets, never another instance\'s in-flight ones', async () => {
